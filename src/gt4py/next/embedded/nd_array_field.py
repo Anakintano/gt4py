@@ -438,27 +438,16 @@ class NdArrayField(common.MutableField[common.DimsT, core_defs.ScalarT]):
 
         index_sequence = common.as_any_index_sequence(index)
         if common.is_absolute_index_sequence(index_sequence):
-            buffer_slice = _get_slices_from_domain_slice(self.domain, index_sequence)
-            if for_assignment:
-                # writing the only element of a broadcast axis would change its whole range
-                return new_domain, buffer_slice
-            return new_domain, _broadcast_axes_slice(buffer_slice, self.domain, self._ndarray.shape)
+            # Writes must not redirect a single logical index to the entire broadcast axis.
+            return new_domain, _get_slices_from_domain_slice(
+                self.domain,
+                index_sequence,
+                read_shape=None if for_assignment else self._ndarray.shape,
+            )
         assert common.is_relative_index_sequence(index_sequence)
         if len(index_sequence) < self._ndarray.ndim and Ellipsis not in index_sequence:
             return new_domain, (*index_sequence, Ellipsis)
         return new_domain, index_sequence
-
-
-def _broadcast_axes_slice(
-    slice_: common.RelativeIndexSequence, domain: common.Domain, shape: tuple[int, ...]
-) -> common.RelativeIndexSequence:
-    """`slice_` with every index into a size-1 axis spanning a longer range (a broadcast axis) reading its only element."""
-    return tuple(
-        (slice(None) if isinstance(s, slice) else 0)
-        if size == 1 and not (common.UnitRange.is_finite(rng) and len(rng) == 1)
-        else s
-        for s, size, rng in zip(slice_, shape, domain.ranges, strict=True)
-    )
 
 
 class StaticValues(enum.Enum):
@@ -1179,6 +1168,8 @@ _register_builtin(fbuiltins.astype, _astype)  # type: ignore[arg-type]  # becaus
 def _get_slices_from_domain_slice(
     domain: common.Domain,
     domain_slice: common.Domain | Sequence[common.IndexRange | common.Index],
+    *,
+    read_shape: tuple[int, ...] | None = None,
 ) -> common.RelativeIndexSequence:
     """Generate slices for sub-array extraction based on index ranges or indices within a Domain.
 
@@ -1199,7 +1190,18 @@ def _get_slices_from_domain_slice(
     for pos_old, (dim, _) in enumerate(domain):
         if (pos := embedded_common._find_index_of_dim(dim, domain_slice)) is not None:
             _, index_or_range = domain_slice[pos]
-            slice_indices.append(_compute_slice(index_or_range, domain, pos_old))
+            axis_range = domain.ranges[pos_old]
+            if (
+                read_shape is not None
+                and read_shape[pos_old] == 1
+                and not (common.UnitRange.is_finite(axis_range) and len(axis_range) == 1)
+            ):
+                # A broadcast axis has only one buffer element, even when its domain is infinite.
+                slice_indices.append(
+                    slice(None) if isinstance(index_or_range, common.UnitRange) else 0
+                )
+            else:
+                slice_indices.append(_compute_slice(index_or_range, domain, pos_old))
         else:
             slice_indices.append(slice(None))
     return tuple(slice_indices)
@@ -1237,7 +1239,7 @@ def _compute_slice(
         )
         return slice(start, stop)
     elif common.is_int_index(rng):
-        assert common.Domain.is_finite(domain)
+        assert common.UnitRange.is_finite(domain.ranges[pos])
         return rng - domain.ranges[pos].start
     else:
         raise ValueError(f"Can only use integer or UnitRange ranges, provided type: '{type(rng)}'.")

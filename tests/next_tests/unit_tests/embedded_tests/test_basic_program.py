@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import gt4py.next as gtx
-from gt4py.next import errors
+from gt4py.next import broadcast, errors
 from next_tests.integration_tests.cases_utils import IDim, KDim
 
 
@@ -66,3 +66,15 @@ def test_scan_with_differing_ranges_of_scan_axis_raises():
 
     with pytest.raises(errors.exceptions.EmbeddedExecutionError, match="Scan axis"):
         prog_scan_with_differing_ranges(a, out1, out2)
+
+
+def test_scan_with_broadcast_input():
+    @gtx.field_operator
+    def scan_broadcast(inp: gtx.Field[[IDim], gtx.float64]) -> gtx.Field[[IDim, KDim], gtx.float64]:
+        return cumsum(broadcast(inp, (IDim, KDim)))
+
+    inp = gtx.as_field([IDim], np.array([2.0, 3.0]))
+    out = gtx.as_field([IDim, KDim], np.zeros((2, 3)))
+    scan_broadcast(inp, out=out)
+
+    np.testing.assert_array_equal(out.asnumpy(), [[2.0, 4.0, 6.0], [3.0, 6.0, 9.0]])
